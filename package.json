@@ -1,0 +1,22 @@
+{
+  "name": "screw-calc-app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Roller Screw Transmission (RST) generator",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "fraction.js": "^5.3.4",
+    "prettier": "^3.10.3",
+    "three.js": "^0.77.1",
+    "ts-node": "^10.9.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  }
+}
