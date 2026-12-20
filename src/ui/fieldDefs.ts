@@ -29,7 +29,14 @@ export interface SelectFieldDef {
   autoResolve?: (form: GeneratorForm) => string;
 }
 
-export type FieldDef = NumberFieldDef | SelectFieldDef;
+export interface CheckboxFieldDef {
+  kind: "checkbox";
+  path: string;
+  labelKey: string;
+  helpKey?: string;
+}
+
+export type FieldDef = NumberFieldDef | SelectFieldDef | CheckboxFieldDef;
 
 export interface FieldSubgroupDef {
   titleKey?: string;
@@ -65,7 +72,50 @@ const number = (
   ...extra,
 });
 
+const checkbox = (
+  path: string,
+  labelKey: string,
+  extra: Partial<CheckboxFieldDef> = {},
+): CheckboxFieldDef => ({
+  kind: "checkbox",
+  path,
+  labelKey,
+  ...extra,
+});
+
 export const FIELD_GROUPS: FieldGroupDef[] = [
+  {
+    id: "assembly",
+    titleKey: "group.assembly",
+    open: true,
+    subgroups: [
+      {
+        titleKey: "subgroup.assemblyOptions",
+        fields: [
+          checkbox(
+            "accessories.includeGears",
+            "field.assembly.includeGears",
+            { helpKey: "help.assembly.includeGears" },
+          ),
+          {
+            kind: "select",
+            path: "accessories.gearScheme",
+            labelKey: "field.assembly.gearScheme",
+            options: [
+              { value: "ring", labelKey: "gearScheme.ring" },
+              { value: "screw", labelKey: "gearScheme.screw" },
+            ],
+            helpKey: "help.assembly.gearScheme",
+          },
+          checkbox(
+            "accessories.includeCarriers",
+            "field.assembly.includeCarriers",
+            { helpKey: "help.assembly.includeCarriers" },
+          ),
+        ],
+      },
+    ],
+  },
   {
     id: "transmission",
     titleKey: "group.transmission",
@@ -220,14 +270,6 @@ export const FIELD_GROUPS: FieldGroupDef[] = [
             24,
             { integer: true },
           ),
-          number(
-            "transmission.gearModule",
-            "field.common.gearModule",
-            "unit.mm",
-            0.01,
-            1000,
-            { integer: false },
-          ),
         ],
       },
     ],
@@ -381,6 +423,50 @@ export const FIELD_GROUPS: FieldGroupDef[] = [
       {
         titleKey: "subgroup.gears",
         fields: [
+          number(
+            "transmission.gearModule",
+            "field.hardware.screwGearModule",
+            "unit.mm",
+            0.01,
+            1000,
+            {
+              integer: false,
+              helpKey: "help.hardware.screwGearModule",
+            },
+          ),
+          number(
+            "accessories.ringGearModule",
+            "field.hardware.ringGearModule",
+            "unit.mm",
+            0.01,
+            1000,
+            {
+              integer: false,
+              helpKey: "help.hardware.ringGearModule",
+            },
+          ),
+          number(
+            "accessories.rollerGearTeeth",
+            "field.hardware.rollerGearTeeth",
+            undefined,
+            3,
+            1000,
+            {
+              integer: true,
+              helpKey: "help.hardware.rollerGearTeeth",
+            },
+          ),
+          number(
+            "accessories.ringBoreClearance",
+            "field.hardware.ringBoreClearance",
+            "unit.mm",
+            0,
+            1000,
+            {
+              integer: false,
+              helpKey: "help.hardware.ringBoreClearance",
+            },
+          ),
           number(
             "accessories.gearFaceWidth",
             "field.hardware.gearFaceWidth",

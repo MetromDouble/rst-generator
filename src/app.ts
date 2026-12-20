@@ -14,6 +14,7 @@ import {
 import { getSolidCraftScript } from "./export/solidcraft";
 import { getStlBinary } from "./geometry/stl";
 import {
+  deriveAccessories,
   getAccessoryIssues,
 } from "./geometry/accessories";
 import type { AssemblyModel } from "./geometry/parts";
@@ -31,7 +32,13 @@ import {
   qs,
   qsa,
 } from "./ui/dom";
-import { FIELD_GROUPS, findFieldDef, type FieldDef } from "./ui/fieldDefs";
+import {
+  FIELD_GROUPS,
+  findFieldDef,
+  type FieldDef,
+  type NumberFieldDef,
+  type SelectFieldDef,
+} from "./ui/fieldDefs";
 import { loadLanguage, saveLanguage, t, type Lang } from "./ui/i18n";
 import { localizeMessage } from "./ui/messages";
 import { ProfilePlotter } from "./ui/profilePlotter";
@@ -41,6 +48,17 @@ import {
   type SectionState,
 } from "./ui/viewer3d";
 import { buildZip } from "./export/zip";
+import {
+  SLOT_COUNT,
+  deleteSlot,
+  loadAutoSave,
+  loadSlots,
+  sanitizeForm,
+  saveAutoSave,
+  saveSlot,
+  storageAvailable,
+  type StoredSlot,
+} from "./ui/storage";
 import type { GeometryResponse } from "./worker/protocol";
 
 type ChangeCategory = "design" | "profiles" | "mesh" | "accessories";
@@ -104,10 +122,18 @@ interface AppElements {
   sectionAxisButtons: HTMLButtonElement[];
   sectionOffsetRange: HTMLInputElement;
   sectionOffsetNumber: HTMLInputElement;
+  smoothShading: HTMLInputElement;
   fieldGroups: HTMLElement;
   statusCard: HTMLElement;
   buildButton: HTMLButtonElement;
   resetButton: HTMLButtonElement;
+  autosaveStatus: HTMLElement;
+  autosaveDot: HTMLElement;
+  slotSelect: HTMLSelectElement;
+  slotMeta: HTMLElement;
+  slotSave: HTMLButtonElement;
+  slotLoad: HTMLButtonElement;
+  slotDelete: HTMLButtonElement;
   exportStlAssembly: HTMLButtonElement;
   exportStlAll: HTMLButtonElement;
   exportFreecad: HTMLButtonElement;
@@ -170,6 +196,7 @@ export class App {
   private sectionAxis: SectionAxis = "z";
   private sectionFill = true;
   private sectionInvert = false;
+  private smoothShading = true;
   private sectionOffsets: Record<SectionAxis, number | null> = {
     x: null,
     y: null,
@@ -179,6 +206,11 @@ export class App {
   private requestCounter = 0;
   private toastTimer: number | null = null;
   private invalidFields = new Set<string>();
+  private autoSaveTimer: number | null = null;
+  private storageAvailable = true;
+  private savedSlots: Array<StoredSlot | null> = [];
+  private selectedSlot = 0;
+  private lastAutoSaveAt = 0;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -192,6 +224,20 @@ export class App {
 
     this.plotter = new ProfilePlotter(this.els.profileCanvas);
     this.viewer = new Viewer3D(this.els.viewerHost);
+    this.storageAvailable = storageAvailable();
+    if (this.storageAvailable) {
+      const auto = loadAutoSave();
+      if (auto) {
+        this.form = auto.form;
+        this.smoothShading = auto.view.smoothShading;
+        this.lastAutoSaveAt = auto.savedAt;
+      }
+      this.savedSlots = loadSlots();
+    } else {
+      this.savedSlots = Array.from({ length: SLOT_COUNT }, () => null);
+    }
+    this.viewer.setSmoothShading(this.smoothShading);
+    this.els.smoothShading.checked = this.smoothShading;
     this.worker = new Worker(
       new URL("./worker/geometry.worker.ts", import.meta.url),
       { type: "module" },
@@ -221,8 +267,10 @@ export class App {
     this.updateStatusCard();
     this.updateActionStates();
     this.updateViewerChrome();
+    this.updateStorageUi();
 
     window.addEventListener("beforeunload", () => {
+      this.flushAutoSave();
       this.worker.terminate();
       this.viewer.dispose();
     });
@@ -261,10 +309,18 @@ export class App {
       ),
       sectionOffsetRange: $("#sectionOffsetRange"),
       sectionOffsetNumber: $("#sectionOffsetNumber"),
+      smoothShading: $("#smoothShading"),
       fieldGroups: $("#fieldGroups"),
       statusCard: $("#statusCard"),
       buildButton: $("#build3d"),
       resetButton: $("#resetForm"),
+      autosaveStatus: $("#autosaveStatus"),
+      autosaveDot: $("#autosaveDot"),
+      slotSelect: $("#slotSelect"),
+      slotMeta: $("#slotMeta"),
+      slotSave: $("#slotSave"),
+      slotLoad: $("#slotLoad"),
+      slotDelete: $("#slotDelete"),
       exportStlAssembly: $("#exportStlAssembly"),
       exportStlAll: $("#exportStlAll"),
       exportFreecad: $("#exportFreecad"),
@@ -358,6 +414,12 @@ export class App {
             <span data-i18n="viewer.sectionInvert">${escapeHtml(t(lang, "viewer.sectionInvert"))}</span>
           </label>
         </div>
+        <div class="viewer-display-options">
+          <label class="checkbox" title="${escapeHtml(t(lang, "help.viewer.smoothShading"))}" data-i18n-title="help.viewer.smoothShading">
+            <input type="checkbox" id="smoothShading" checked>
+            <span data-i18n="viewer.smoothShading">${escapeHtml(t(lang, "viewer.smoothShading"))}</span>
+          </label>
+        </div>
       </div>
 
       <div class="viewer-corner">
@@ -421,6 +483,26 @@ export class App {
         <button class="primary build-button" id="build3d"></button>
         <button class="secondary" id="resetForm" data-i18n="common.reset">${escapeHtml(t(lang, "common.reset"))}</button>
       </div>
+      <details class="group storage-group" id="storageGroup" open>
+        <summary data-i18n="group.storage">${escapeHtml(t(lang, "group.storage"))}</summary>
+        <div class="storage-body">
+          <div class="autosave-line">
+            <span class="autosave-dot" id="autosaveDot" aria-hidden="true"></span>
+            <span id="autosaveStatus" data-i18n="storage.autoReady">${escapeHtml(t(lang, "storage.autoReady"))}</span>
+          </div>
+          <div class="slot-row">
+            <label for="slotSelect" data-i18n="storage.slotLabel">${escapeHtml(t(lang, "storage.slotLabel"))}</label>
+            <select id="slotSelect"></select>
+          </div>
+          <div class="slot-meta" id="slotMeta"></div>
+          <div class="slot-actions">
+            <button id="slotSave" data-i18n="storage.save">${escapeHtml(t(lang, "storage.save"))}</button>
+            <button id="slotLoad" data-i18n="storage.load">${escapeHtml(t(lang, "storage.load"))}</button>
+            <button id="slotDelete" data-i18n="storage.delete">${escapeHtml(t(lang, "storage.delete"))}</button>
+          </div>
+          <p class="storage-hint" data-i18n="storage.hint">${escapeHtml(t(lang, "storage.hint"))}</p>
+        </div>
+      </details>
       <div id="fieldGroups">${this.fieldGroupsHtml()}</div>
       <details class="group export-group" id="exportGroup" open>
         <summary data-i18n="group.export">${escapeHtml(t(lang, "group.export"))}</summary>
@@ -477,6 +559,18 @@ export class App {
 
   private fieldHtml(def: FieldDef): string {
     const id = `field-${def.path.replaceAll(".", "-")}`;
+    if (def.kind === "checkbox") {
+      const help = def.helpKey
+        ? ` title="${escapeHtml(t(this.lang, def.helpKey))}" data-i18n-title="${def.helpKey}"`
+        : "";
+      return `<div class="field field-checkbox" data-field="${def.path}">
+        <label class="checkbox field-checkbox-label" for="${id}"${help}>
+          <input type="checkbox" id="${id}" data-field-path="${def.path}">
+          <span data-i18n="${def.labelKey}">${escapeHtml(t(this.lang, def.labelKey))}</span>
+        </label>
+        <span class="field-error" data-error-for="${def.path}" hidden></span>
+      </div>`;
+    }
     const auto = def.autoFlagPath
       ? `<label class="auto-toggle"><input type="checkbox" data-auto-flag="${def.autoFlagPath}"><span data-i18n="common.auto">${escapeHtml(t(this.lang, "common.auto"))}</span></label>`
       : "";
@@ -533,7 +627,12 @@ export class App {
         wasAuto: false,
       };
       this.bindings.set(path, binding);
-      if (def.kind === "select") {
+      if (def.kind === "checkbox") {
+        (input as HTMLInputElement).addEventListener("change", () => {
+          if (input.disabled) return;
+          this.applyCheckbox(binding);
+        });
+      } else if (def.kind === "select") {
         input.addEventListener("change", () => {
           if (input.disabled) return;
           this.applySelect(binding);
@@ -641,9 +740,26 @@ export class App {
     }
   }
 
+  private applyCheckbox(binding: FieldBinding) {
+    if (binding.def.kind !== "checkbox") return;
+    const def = binding.def;
+    const input = binding.input as HTMLInputElement;
+    const previous = getAtPath(this.form, def.path);
+    if (previous !== input.checked) {
+      setAtPath(this.form, def.path, input.checked);
+      this.handleFormChange(categoryForPath(def.path));
+    }
+  }
+
   private handleAutoToggle(flagPath: string, checked: boolean) {
     const affected = [...this.bindings.values()].filter(
-      (binding) => binding.def.autoFlagPath === flagPath,
+      (
+        binding,
+      ): binding is FieldBinding & {
+        def: NumberFieldDef | SelectFieldDef;
+      } =>
+        binding.def.kind !== "checkbox" &&
+        binding.def.autoFlagPath === flagPath,
     );
     const resolved = affected.map((binding) => ({
       binding,
@@ -666,6 +782,7 @@ export class App {
   private syncAutoFields() {
     for (const binding of this.bindings.values()) {
       const def = binding.def;
+      if (def.kind === "checkbox") continue;
       if (!def.autoFlagPath) continue;
       const auto = Boolean(getAtPath(this.form, def.autoFlagPath));
       if (auto) {
@@ -691,7 +808,11 @@ export class App {
   private syncAllFields() {
     for (const [path, binding] of this.bindings) {
       const value = getAtPath(this.form, path);
-      binding.input.value = value === undefined ? "" : String(value);
+      if (binding.def.kind === "checkbox") {
+        (binding.input as HTMLInputElement).checked = Boolean(value);
+      } else {
+        binding.input.value = value === undefined ? "" : String(value);
+      }
       binding.input.disabled = false;
       binding.wrapper.classList.remove("is-auto");
       binding.wasAuto = false;
@@ -735,6 +856,9 @@ export class App {
       this.touchModel();
     } else if (category === "accessories") {
       this.touchModel();
+      // Accessories now affect the design itself: gear inclusion and the gear
+      // scheme decide whether the screw-gear checks run at all.
+      this.scheduleDesignCompute(240);
       this.refreshAccessoryIssues();
     } else {
       this.updateProfileView();
@@ -742,6 +866,7 @@ export class App {
     this.updateStatusCard();
     this.updateActionStates();
     this.updateViewerChrome();
+    this.scheduleAutoSave();
   }
 
   private touchModel() {
@@ -939,6 +1064,7 @@ export class App {
     this.els.buildButton.disabled = !canBuild;
     this.els.emptyBuild.disabled = !canBuild;
     this.els.staleBuild.disabled = !canBuild;
+    this.updateSlotButtons();
     this.els.buildButton.textContent =
       this.assemblyPending || this.designPending
         ? t(this.lang, "common.calculating")
@@ -974,6 +1100,193 @@ export class App {
     }
     this.els.emptyBuild.disabled = !canBuild;
     this.els.staleBuild.disabled = !canBuild;
+  }
+
+  private scheduleAutoSave() {
+    if (!this.storageAvailable) return;
+    if (this.autoSaveTimer !== null) {
+      window.clearTimeout(this.autoSaveTimer);
+    }
+    this.autoSaveTimer = window.setTimeout(() => {
+      this.autoSaveTimer = null;
+      this.flushAutoSave();
+    }, 300);
+  }
+
+  private flushAutoSave() {
+    if (this.autoSaveTimer !== null) {
+      window.clearTimeout(this.autoSaveTimer);
+      this.autoSaveTimer = null;
+    }
+    if (!this.storageAvailable) return;
+    const ok = saveAutoSave({
+      form: this.form,
+      view: { smoothShading: this.smoothShading },
+    });
+    if (ok) {
+      this.lastAutoSaveAt = Date.now();
+      this.updateAutosaveStatus();
+    } else {
+      this.storageAvailable = false;
+      this.updateStorageUi();
+      this.showToast(t(this.lang, "storage.saveFailed"), "warn");
+    }
+  }
+
+  private formatSavedAt(timestamp: number): string {
+    const date = new Date(timestamp);
+    if (!timestamp || !Number.isFinite(date.getTime())) {
+      return t(this.lang, "storage.unknownTime");
+    }
+    return date.toLocaleString(this.lang === "ru" ? "ru-RU" : "en-US", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  private describeStoredForm(form: GeneratorForm): string {
+    const scheme = form.accessories.includeGears
+      ? t(this.lang, `gearScheme.${form.accessories.gearScheme}`)
+      : t(this.lang, "storage.gearsOff");
+    return t(this.lang, "storage.summary", {
+      d: fmt(form.transmission.rollerD, 2),
+      starts: form.transmission.rollerStarts,
+      pitch: fmt(form.transmission.rollerPitch, 2),
+      rollers: form.transmission.rollerCount,
+      scheme,
+    });
+  }
+
+  private updateAutosaveStatus() {
+    this.els.autosaveDot.classList.toggle("is-off", !this.storageAvailable);
+    if (!this.storageAvailable) {
+      this.els.autosaveStatus.textContent = t(
+        this.lang,
+        "storage.unavailable",
+      );
+    } else if (this.lastAutoSaveAt > 0) {
+      this.els.autosaveStatus.textContent = t(
+        this.lang,
+        "storage.autoSavedAt",
+        { time: this.formatSavedAt(this.lastAutoSaveAt) },
+      );
+    } else {
+      this.els.autosaveStatus.textContent = t(this.lang, "storage.autoReady");
+    }
+  }
+
+  private updateSlotButtons() {
+    const slot = this.savedSlots[this.selectedSlot] ?? null;
+    this.els.slotSelect.disabled = !this.storageAvailable;
+    this.els.slotSave.disabled =
+      !this.storageAvailable || this.invalidFields.size > 0;
+    this.els.slotLoad.disabled = !this.storageAvailable || !slot;
+    this.els.slotDelete.disabled = !this.storageAvailable || !slot;
+  }
+
+  private updateStorageUi() {
+    if (!this.storageAvailable) {
+      this.els.slotSelect.replaceChildren();
+      this.els.slotSelect.disabled = true;
+      this.els.slotMeta.textContent = t(this.lang, "storage.unavailable");
+      this.updateAutosaveStatus();
+      this.updateSlotButtons();
+      return;
+    }
+    const options = Array.from({ length: SLOT_COUNT }, (_, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      const slot = this.savedSlots[index];
+      const tail = slot
+        ? this.formatSavedAt(slot.savedAt)
+        : t(this.lang, "storage.empty");
+      option.textContent = `${t(this.lang, "storage.slotN", {
+        n: index + 1,
+      })} — ${tail}`;
+      return option;
+    });
+    this.els.slotSelect.replaceChildren(...options);
+    if (this.selectedSlot < 0 || this.selectedSlot >= SLOT_COUNT) {
+      this.selectedSlot = 0;
+    }
+    this.els.slotSelect.value = String(this.selectedSlot);
+    const slot = this.savedSlots[this.selectedSlot];
+    this.els.slotMeta.textContent = slot
+      ? this.describeStoredForm(slot.form)
+      : t(this.lang, "storage.emptySlot");
+    this.updateAutosaveStatus();
+    this.updateSlotButtons();
+  }
+
+  private saveCurrentSlot() {
+    if (!this.storageAvailable || this.invalidFields.size > 0) return;
+    const index = this.selectedSlot;
+    if (this.savedSlots[index]) {
+      if (
+        !window.confirm(
+          t(this.lang, "storage.confirmOverwrite", { n: index + 1 }),
+        )
+      ) {
+        return;
+      }
+    }
+    const ok = saveSlot(index, {
+      form: this.form,
+      view: { smoothShading: this.smoothShading },
+    });
+    if (!ok) {
+      this.showToast(t(this.lang, "storage.saveFailed"), "error");
+      return;
+    }
+    this.savedSlots = loadSlots();
+    this.updateStorageUi();
+    this.showToast(t(this.lang, "storage.saved", { n: index + 1 }), "info");
+  }
+
+  private loadSelectedSlot() {
+    const slot = this.savedSlots[this.selectedSlot];
+    if (!slot) return;
+    this.form = sanitizeForm(slot.form);
+    this.smoothShading = slot.view.smoothShading;
+    this.designError = null;
+    this.assemblyError = null;
+    this.invalidFields.clear();
+    this.syncAllFields();
+    this.viewer.setSmoothShading(this.smoothShading);
+    this.els.smoothShading.checked = this.smoothShading;
+    this.touchModel();
+    this.scheduleDesignCompute(0);
+    this.updateStatusCard();
+    this.updateActionStates();
+    this.updateViewerChrome();
+    this.updateStorageUi();
+    this.scheduleAutoSave();
+    this.showToast(
+      t(this.lang, "storage.loaded", { n: this.selectedSlot + 1 }),
+      "info",
+    );
+  }
+
+  private deleteSelectedSlot() {
+    const index = this.selectedSlot;
+    if (!this.savedSlots[index]) return;
+    if (
+      !window.confirm(
+        t(this.lang, "storage.confirmDelete", { n: index + 1 }),
+      )
+    ) {
+      return;
+    }
+    if (!deleteSlot(index)) {
+      this.showToast(t(this.lang, "storage.saveFailed"), "error");
+      return;
+    }
+    this.savedSlots = loadSlots();
+    this.updateStorageUi();
+    this.showToast(t(this.lang, "storage.deleted", { n: index + 1 }), "info");
   }
 
   private updateStatusCard() {
@@ -1051,10 +1364,18 @@ export class App {
 
   private gearTeethText(): string {
     if (!this.design) return "—";
-    const zs = this.design.getGearTeethScrew();
-    const zr = this.design.getGearTeethRoller();
-    if (zs === undefined || zr === undefined) return "—";
-    return `${formatGearTooth(zs)} / ${formatGearTooth(zr)}`;
+    if (!this.form.accessories.includeGears) return "—";
+    const d = deriveAccessories(this.design, this.form.accessories);
+    if (d.gearScheme === "screw") {
+      if (d.gearTeethScrew <= 0 || d.gearTeethRoller <= 0) return "—";
+      return `${formatGearTooth(d.gearTeethScrew)} / ${formatGearTooth(
+        d.gearTeethRoller,
+      )}`;
+    }
+    if (d.gearTeethRing <= 0 || d.gearTeethRoller <= 0) return "—";
+    return `${formatGearTooth(d.gearTeethRing)} / ${formatGearTooth(
+      d.gearTeethRoller,
+    )}`;
   }
 
   private updateViewerChrome() {
@@ -1091,6 +1412,7 @@ export class App {
     this.els.sectionEnabled.checked = this.sectionEnabled;
     this.els.sectionFill.checked = this.sectionFill;
     this.els.sectionInvert.checked = this.sectionInvert;
+    this.els.smoothShading.checked = this.smoothShading;
     this.els.emptyBuild.disabled = !this.canBuildAssembly();
     this.els.staleBuild.disabled = !this.canBuildAssembly();
   }
@@ -1132,6 +1454,16 @@ export class App {
     this.els.staleBuild.addEventListener("click", () => this.buildAssembly());
     this.els.resetButton.addEventListener("click", () => this.resetForm());
     this.els.resetView.addEventListener("click", () => this.viewer.resetView());
+    this.els.slotSelect.addEventListener("change", () => {
+      const value = Number(this.els.slotSelect.value);
+      if (Number.isInteger(value) && value >= 0 && value < SLOT_COUNT) {
+        this.selectedSlot = value;
+        this.updateStorageUi();
+      }
+    });
+    this.els.slotSave.addEventListener("click", () => this.saveCurrentSlot());
+    this.els.slotLoad.addEventListener("click", () => this.loadSelectedSlot());
+    this.els.slotDelete.addEventListener("click", () => this.deleteSelectedSlot());
 
     this.els.showAllParts.addEventListener("click", () => {
       this.hiddenParts.clear();
@@ -1200,6 +1532,11 @@ export class App {
     this.els.sectionInvert.addEventListener("change", () => {
       this.sectionInvert = this.els.sectionInvert.checked;
       this.applySection();
+    });
+    this.els.smoothShading.addEventListener("change", () => {
+      this.smoothShading = this.els.smoothShading.checked;
+      this.viewer.setSmoothShading(this.smoothShading);
+      this.scheduleAutoSave();
     });
 
     this.els.exportProfileAll.addEventListener("click", () =>
@@ -1334,6 +1671,8 @@ export class App {
       return t(this.lang, "part.roller", { n: part.instance ?? "" });
     if (part.kind === "screwGear")
       return t(this.lang, "part.screwGear", { side });
+    if (part.kind === "ringGear")
+      return t(this.lang, "part.ringGear", { side });
     if (part.kind === "rollerGear")
       return t(this.lang, "part.rollerGear", {
         n: part.instance ?? "",
@@ -1423,6 +1762,7 @@ export class App {
     this.updateStatusCard();
     this.updateActionStates();
     this.updateViewerChrome();
+    this.scheduleAutoSave();
   }
 
   private applyLanguage(lang: Lang) {
@@ -1436,6 +1776,7 @@ export class App {
     this.plotter.setLanguage(lang);
     this.renderStatusCardAfterLanguage();
     this.refreshFieldErrors();
+    this.updateStorageUi();
   }
 
   private applyDocumentLanguage() {
@@ -1516,7 +1857,7 @@ export class App {
       const files = getProfileBundle(design, this.form.profiles, {
         includeReport: true,
         includeEnvelopeCsv: true,
-        accessories: { ...this.form.accessories } as Record<string, number>,
+        accessories: { ...this.form.accessories },
       });
       const zip = buildZip(
         files.map((file) => ({ name: file.name, data: file.content })),

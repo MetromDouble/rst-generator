@@ -98,4 +98,78 @@ describe("assembly mesh", () => {
       for (const count of edges.values()) expect(count).toBe(2);
     }
   });
+
+  it("omits gears and carriers independently", () => {
+    const design = demo();
+    const threadOnly = {
+      ...DEFAULT_ACCESSORY_PARAMETERS,
+      includeGears: false,
+      includeCarriers: false,
+    };
+    const none = buildAssemblyModel(design, threadOnly, fastMeshSettings);
+    expect(none.parts.map((part) => part.id)).toEqual([
+      "screw",
+      "nut",
+      "roller-1",
+      "roller-2",
+      "roller-3",
+    ]);
+
+    const withCarriers = {
+      ...DEFAULT_ACCESSORY_PARAMETERS,
+      includeGears: false,
+    };
+    const carriers = buildAssemblyModel(
+      design,
+      withCarriers,
+      fastMeshSettings,
+    );
+    expect(carriers.parts.filter((part) => part.kind === "carrier")).toHaveLength(
+      2,
+    );
+    expect(carriers.parts.some((part) => part.kind === "ringGear")).toBe(false);
+
+    const withGears = {
+      ...DEFAULT_ACCESSORY_PARAMETERS,
+      includeCarriers: false,
+    };
+    const gears = buildAssemblyModel(design, withGears, fastMeshSettings);
+    expect(gears.parts.filter((part) => part.kind === "ringGear")).toHaveLength(
+      2,
+    );
+    expect(gears.parts.filter((part) => part.kind === "carrier")).toHaveLength(
+      0,
+    );
+  });
+
+  it("reports optional parts that cannot fit inside the nut", () => {
+    const design = demo();
+    const carrierIssues = getAccessoryIssues(design, {
+      ...DEFAULT_ACCESSORY_PARAMETERS,
+      carrierOuterDiameter: 30,
+    });
+    expect(carrierIssues.some((issue) => issue.includes("carrier does not fit"))).toBe(
+      true,
+    );
+    const noCarrier = getAccessoryIssues(design, {
+      ...DEFAULT_ACCESSORY_PARAMETERS,
+      includeCarriers: false,
+      carrierOuterDiameter: 30,
+    });
+    expect(noCarrier).toEqual([]);
+
+    const gearIssues = getAccessoryIssues(design, {
+      ...DEFAULT_ACCESSORY_PARAMETERS,
+      rollerGearTeeth: 20,
+    });
+    expect(
+      gearIssues.some((issue) => issue.includes("do not fit inside the nut")),
+    ).toBe(true);
+    const noGear = getAccessoryIssues(design, {
+      ...DEFAULT_ACCESSORY_PARAMETERS,
+      includeGears: false,
+      rollerGearTeeth: 20,
+    });
+    expect(noGear).toEqual([]);
+  });
 });

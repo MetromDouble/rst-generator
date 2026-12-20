@@ -27,6 +27,7 @@ export const PART_COLORS = {
   roller: "#c47a2c",
   nut: "#3f536d",
   gear: "#e0a52a",
+  ringGear: "#d58f27",
   carrier: "#5f8f7b",
 } as const;
 
@@ -35,6 +36,7 @@ export type LocalPartKey =
   | "nut"
   | "roller"
   | "screwGear"
+  | "ringGear"
   | "rollerGear"
   | "carrier";
 
@@ -59,6 +61,7 @@ export const colorForKind = (kind: PartKind): string => {
   if (kind === "roller") return PART_COLORS.roller;
   if (kind === "nut") return PART_COLORS.nut;
   if (kind === "carrier") return PART_COLORS.carrier;
+  if (kind === "ringGear") return PART_COLORS.ringGear;
   return PART_COLORS.gear;
 };
 
@@ -104,24 +107,42 @@ export const getPartDescriptors = (
     });
   }
 
-  if (d.gearEnabled) {
+  if (d.includeGears) {
     for (const axial of ["top", "bottom"] as const) {
-      descriptors.push({
-        id: `screw-gear-${axial}`,
-        kind: "screwGear",
-        localKey: "screwGear",
-        axial,
-        color: PART_COLORS.gear,
-        rotationZ: 0,
-        translation: [
-          0,
-          0,
-          axial === "top" ? d.gearTopBaseZ : d.gearBottomBaseZ,
-        ],
-      });
+      if (d.gearScheme === "screw") {
+        descriptors.push({
+          id: `screw-gear-${axial}`,
+          kind: "screwGear",
+          localKey: "screwGear",
+          axial,
+          color: PART_COLORS.gear,
+          rotationZ: 0,
+          translation: [
+            0,
+            0,
+            axial === "top" ? d.gearTopBaseZ : d.gearBottomBaseZ,
+          ],
+        });
+      } else {
+        descriptors.push({
+          id: `ring-gear-${axial}`,
+          kind: "ringGear",
+          localKey: "ringGear",
+          axial,
+          color: PART_COLORS.ringGear,
+          rotationZ: 0,
+          translation: [
+            0,
+            0,
+            axial === "top" ? d.gearTopBaseZ : d.gearBottomBaseZ,
+          ],
+        });
+      }
     }
 
-    const teethRatio = d.gearTeethScrew / d.gearTeethRoller;
+    const centralTeeth =
+      d.gearScheme === "screw" ? d.gearTeethScrew : d.gearTeethRing;
+    const teethRatio = centralTeeth / d.gearTeethRoller;
     for (let i = 0; i < n; i++) {
       const angle = (TAU * i) / n;
       const x = d.centerDistance * Math.cos(angle);
@@ -150,20 +171,22 @@ export const getPartDescriptors = (
     }
   }
 
-  for (const axial of ["top", "bottom"] as const) {
-    descriptors.push({
-      id: `carrier-${axial}`,
-      kind: "carrier",
-      localKey: "carrier",
-      axial,
-      color: PART_COLORS.carrier,
-      rotationZ: 0,
-      translation: [
-        0,
-        0,
-        axial === "top" ? d.carrierTopBaseZ : d.carrierBottomBaseZ,
-      ],
-    });
+  if (d.includeCarriers) {
+    for (const axial of ["top", "bottom"] as const) {
+      descriptors.push({
+        id: `carrier-${axial}`,
+        kind: "carrier",
+        localKey: "carrier",
+        axial,
+        color: PART_COLORS.carrier,
+        rotationZ: 0,
+        translation: [
+          0,
+          0,
+          axial === "top" ? d.carrierTopBaseZ : d.carrierBottomBaseZ,
+        ],
+      });
+    }
   }
 
   return descriptors;
@@ -293,9 +316,7 @@ export const buildAssemblyModel = (
   const settingsIssues = getMeshSettingsIssues(meshSettings);
   if (settingsIssues.length) throw new Error(settingsIssues.join("; "));
 
-  const issueList = getAccessoryIssues(design, accessories).filter(
-    (issue) => issue !== "synchronising gears are disabled (gearModule is zero)",
-  );
+  const issueList = getAccessoryIssues(design, accessories);
   if (issueList.length) throw new Error(issueList.join("; "));
 
   const d = deriveAccessories(design, accessories);
@@ -324,15 +345,26 @@ export const buildAssemblyModel = (
     axialSamplesPerPitch,
   });
 
-  const module = design.gearModule;
-  if (d.gearEnabled && module) {
-    localMeshes.screwGear = buildExtrudedGear(
-      d.gearTeethScrew,
-      module,
-      d.gearBoreScrewRadius,
-      accessories,
-      meshSettings,
-    );
+  const module = d.gearModuleActive;
+  if (d.includeGears) {
+    if (!module) throw new Error("gear module is not available");
+    if (d.gearScheme === "screw") {
+      localMeshes.screwGear = buildExtrudedGear(
+        d.gearTeethScrew,
+        module,
+        d.gearBoreScrewRadius,
+        accessories,
+        meshSettings,
+      );
+    } else {
+      localMeshes.ringGear = buildExtrudedGear(
+        d.gearTeethRing,
+        module,
+        d.gearBoreScrewRadius,
+        accessories,
+        meshSettings,
+      );
+    }
     localMeshes.rollerGear = buildExtrudedGear(
       d.gearTeethRoller,
       module,
@@ -341,7 +373,13 @@ export const buildAssemblyModel = (
       meshSettings,
     );
   }
-  localMeshes.carrier = buildExtrudedCarrier(design, accessories, meshSettings);
+  if (d.includeCarriers) {
+    localMeshes.carrier = buildExtrudedCarrier(
+      design,
+      accessories,
+      meshSettings,
+    );
+  }
 
   const parts: PartModel[] = getPartDescriptors(design, accessories).map(
     (descriptor) => {
@@ -352,6 +390,7 @@ export const buildAssemblyModel = (
         ...mesh,
         flatShaded:
           descriptor.kind === "screwGear" ||
+          descriptor.kind === "ringGear" ||
           descriptor.kind === "rollerGear" ||
           descriptor.kind === "carrier",
       };

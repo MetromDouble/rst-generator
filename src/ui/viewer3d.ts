@@ -150,6 +150,7 @@ export class Viewer3D {
   private capsFrame = 0;
   private active = true;
   private lastClippingEnabled = false;
+  private smoothShading = true;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -222,7 +223,7 @@ export class Viewer3D {
         color: new Color(part.color),
         roughness: 0.52,
         metalness: 0.18,
-        flatShading: part.flatShaded === true,
+        flatShading: !this.smoothShading || part.flatShaded === true,
         side: FrontSide,
         clippingPlanes: [],
       });
@@ -290,6 +291,19 @@ export class Viewer3D {
     this.applyClipping();
     if (this.section.enabled && this.section.fill) this.markCapsDirty();
     else if (this.capMesh) this.capMesh.visible = false;
+    this.render();
+  }
+
+  setSmoothShading(enabled: boolean) {
+    if (this.smoothShading === enabled) return;
+    this.smoothShading = enabled;
+    for (const item of this.parts.values()) {
+      const flat = !enabled || item.part.flatShaded === true;
+      if (item.material.flatShading !== flat) {
+        item.material.flatShading = flat;
+        item.material.needsUpdate = true;
+      }
+    }
     this.render();
   }
 

@@ -198,10 +198,16 @@ def main():
         theta,
         per_pitch,
     )
-    if DATA["gears"]:
-        shapes["screwGear"] = make_gear(DATA["gears"]["screw"])
-        shapes["rollerGear"] = make_gear(DATA["gears"]["roller"])
-    shapes["carrier"] = make_carrier()
+    data_gears = DATA.get("gears") or {}
+    for key, shape_key in (
+        ("screw", "screwGear"),
+        ("ring", "ringGear"),
+        ("roller", "rollerGear"),
+    ):
+        if key in data_gears:
+            shapes[shape_key] = make_gear(data_gears[key])
+    if any(part["localKey"] == "carrier" for part in DATA["parts"]):
+        shapes["carrier"] = make_carrier()
 
     for key, shape in shapes.items():
         print(

@@ -9,6 +9,9 @@ const hardwareFieldKeys: Record<string, string> = {
   rollerJournalDiameter: "field.hardware.rollerJournalDiameter",
   rollerJournalLength: "field.hardware.rollerJournalLength",
   gearFaceWidth: "field.hardware.gearFaceWidth",
+  ringGearModule: "field.hardware.ringGearModule",
+  rollerGearTeeth: "field.hardware.rollerGearTeeth",
+  ringBoreClearance: "field.hardware.ringBoreClearance",
   gearInboardGap: "field.hardware.gearInboardGap",
   gearPressureAngle: "field.hardware.gearPressureAngle",
   gearBacklash: "field.hardware.gearBacklash",
@@ -186,6 +189,18 @@ export const localizeMessage = (message: string, lang: Lang): string => {
     },
     {
       pattern:
+        /^screw shaft is too short for the screw gear; increase screwShaftLength$/,
+      render: () =>
+        "Вал винта слишком короткий для шестерни винта; увеличьте длину вала.",
+    },
+    {
+      pattern:
+        /^roller journals are too short for the synchronising gears; increase rollerJournalLength$/,
+      render: () =>
+        "Цапфы роликов слишком короткие для шестерён синхронизации; увеличьте длину цапф.",
+    },
+    {
+      pattern:
         /^roller journals are too short to pass through the carrier; increase rollerJournalLength$/,
       render: () =>
         "Цапфы роликов слишком короткие и не проходят через сепаратор; увеличьте их длину.",
@@ -211,6 +226,58 @@ export const localizeMessage = (message: string, lang: Lang): string => {
         /^screw shaft is too wide for the screw gear root; reduce screwShaftDiameter or the module$/,
       render: () =>
         "Вал винта шире впадины шестерни винта; уменьшите диаметр вала или модуль.",
+    },
+    {
+      pattern:
+        /^screw gears are enabled but the screw gear module is not positive$/,
+      render: () =>
+        "Шестерни на винте включены, но модуль шестерён на винте не положителен.",
+    },
+    {
+      pattern:
+        /^ring gear teeth count must be an integer; adjust ringGearModule$/,
+      render: () =>
+        "Число зубьев плавающего кольца должно быть целым; измените модуль кольца.",
+    },
+    {
+      pattern:
+        /^equally spaced rollers do not satisfy the ring gear assembly condition \(Zring\+Zroller\)\/N is not an integer$/,
+      render: () =>
+        "Равномерная установка роликов не удовлетворяет условию сборки кольца: (Z кольца + Z ролика)/N не целое.",
+    },
+    {
+      pattern:
+        /^floating ring is too narrow for its bore; increase ringGearModule or reduce ringBoreClearance$/,
+      render: () =>
+        "Плавающее кольцо слишком узкое для своего отверстия; увеличьте модуль кольца или уменьшите зазор.",
+    },
+    {
+      pattern:
+        /^synchronising gears do not fit inside the nut; increase nut diameter or reduce the gear module\/teeth$/,
+      render: () =>
+        "Шестерни синхронизации не помещаются в гайку; увеличьте диаметр гайки или уменьшите модуль/число зубьев.",
+    },
+    {
+      pattern:
+        /^carrier does not fit inside the nut; reduce carrierOuterDiameter or increase nut diameter$/,
+      render: () =>
+        "Сепаратор не помещается в гайку; уменьшите его наружный диаметр или увеличьте диаметр гайки.",
+    },
+    {
+      pattern: /^rollerGearTeeth must be an integer$/,
+      render: () => "Число зубьев роликовой шестерни должно быть целым.",
+    },
+    {
+      pattern: /^includeGears must be a boolean$/,
+      render: () => "Флаг включения шестерён должен быть логическим значением.",
+    },
+    {
+      pattern: /^includeCarriers must be a boolean$/,
+      render: () => "Флаг включения сепараторов должен быть логическим значением.",
+    },
+    {
+      pattern: /^gearScheme must be screw or ring$/,
+      render: () => "Схема синхронизации должна быть «плавающее кольцо» или «шестерни на винте».",
     },
     {
       pattern:

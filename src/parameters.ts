@@ -137,7 +137,11 @@ export const resolveDesignOptions = (
     clearance: t.nutClearance,
     screwProfileClearance: t.screwProfileClearance,
     rollerCount: t.rollerCount,
-    gearModule: t.gearModule,
+    gearModule:
+      form.accessories.includeGears &&
+      form.accessories.gearScheme === "screw"
+        ? t.gearModule
+        : null,
     normalPhase: 0,
     useEnvelopes: true,
     envelopeZSamples: t.envelopeZSamples,

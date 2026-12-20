@@ -16,9 +16,10 @@ let cachedKey = "";
 let cachedDesign: Design | null = null;
 
 const getDesign = (form: GeneratorForm): Design => {
-  const key = JSON.stringify(form);
+  const options = resolveDesignOptions(form);
+  const key = JSON.stringify(options);
   if (cachedDesign && key === cachedKey) return cachedDesign;
-  cachedDesign = buildInvertedDesign(resolveDesignOptions(form));
+  cachedDesign = buildInvertedDesign(options);
   cachedKey = key;
   return cachedDesign;
 };

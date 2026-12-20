@@ -1,4 +1,5 @@
 import type { Design } from "../Design";
+import type { AccessoryParameters } from "../geometry/accessories";
 import type { Member } from "../Member";
 import type { ProfileSamples } from "../parameters";
 import {
@@ -166,7 +167,7 @@ const memberPythonReport = (member: Member) => ({
  */
 export const getDesignReport = (
   design: Design,
-  accessories?: Record<string, number>,
+  accessories?: AccessoryParameters,
 ) => {
   const envelopeReport = (key: "screw" | "nut") => {
     const envelope = design.envelopes[key];
@@ -223,7 +224,7 @@ export interface ProfileBundleOptions {
   formats?: Array<"svg" | "dxf">;
   includeReport?: boolean;
   includeEnvelopeCsv?: boolean;
-  accessories?: Record<string, number>;
+  accessories?: AccessoryParameters;
 }
 
 /**

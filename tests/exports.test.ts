@@ -39,7 +39,7 @@ describe("export bundle", () => {
     expect(report.type).toBe("inverted planetary roller screw");
     expect(report.output_feed_mm_per_rev).toBeCloseTo(8 / 3, 12);
     expect(report.members.screw.profile_type).toBe("envelope");
-    expect(Object.keys(report.accessories).length).toBe(16);
+    expect(Object.keys(report.accessories).length).toBe(22);
   });
 
   it("writes a valid binary STL header and triangle count", () => {
@@ -54,6 +54,85 @@ describe("export bundle", () => {
     expect(String.fromCharCode(...new Uint8Array(buffer, 0, 2))).toBe("RS");
     expect(view.getUint32(80, true)).toBe(assembly.triangleCount);
     expect(buffer.byteLength).toBe(84 + 50 * assembly.triangleCount);
+  });
+
+  it("supports the floating ring, the demo screw scheme and thread-only export", () => {
+    const { form, design } = prepare();
+    const ring = getCadData(design, form.accessories, form.mesh);
+    expect(ring.gearScheme).toBe("ring");
+    expect(ring.gears?.ring).toBeDefined();
+    expect(ring.gears?.screw).toBeUndefined();
+    expect(ring.gears?.ring?.teeth).toBe(28);
+    expect(ring.parts.some((part) => part.kind === "ringGear")).toBe(true);
+
+    const screwAcc = {
+      ...form.accessories,
+      gearScheme: "screw" as const,
+    };
+    const screwDesign = buildInvertedDesign(
+      resolveDesignOptions({ ...form, accessories: screwAcc }),
+    );
+    const screw = getCadData(screwDesign, screwAcc, form.mesh);
+    expect(screw.gears?.screw).toBeDefined();
+    expect(screw.gears?.ring).toBeUndefined();
+    expect(screw.gearScheme).toBe("screw");
+
+    const threadOnly = {
+      ...form.accessories,
+      includeGears: false,
+      includeCarriers: false,
+    };
+    const simple = getCadData(design, threadOnly, form.mesh);
+    expect(simple.gears).toBeNull();
+    expect(simple.parts.map((part) => part.id)).toEqual([
+      "screw",
+      "nut",
+      "roller-1",
+      "roller-2",
+      "roller-3",
+    ]);
+    expect(getFreeCADMacro(simple)).toContain("if any(part[\"localKey\"] == \"carrier\"");
+    const simpleScript = JSON.parse(
+      getSolidCraftScript(design, threadOnly, form.mesh),
+    ) as { commands: Array<{ command: string; params: Record<string, unknown> }> };
+    expect(
+      simpleScript.commands.some((step) =>
+        JSON.stringify(step).includes("RingGearProfile"),
+      ),
+    ).toBe(false);
+  });
+
+  it("adds one extra lead at each end of every SolidCraft thread coil", () => {
+    const { form, design } = prepare();
+    const script = JSON.parse(
+      getSolidCraftScript(design, form.accessories, form.mesh),
+    ) as { commands: Array<{ command: string; params: Record<string, unknown> }> };
+    const command = (name: string, key: string, value: unknown) =>
+      script.commands.find(
+        (step) => step.command === name && step.params[key] === value,
+      );
+    const screwLead = design.screw.getLead();
+    const screwCore = command("solid.cylinder", "body_name", "Screw");
+    expect(screwCore?.params.height).toBeCloseTo(
+      form.accessories.threadLength + 2 * screwLead,
+      10,
+    );
+    const screwCoil = command("solid.coil", "sketch", "ScrewThreadProfile");
+    expect(screwCoil?.params.revolutions).toBeCloseTo(
+      form.accessories.threadLength / screwLead + 1,
+      10,
+    );
+    const nutLead = design.nut.getLead();
+    const nutTool = command("solid.cylinder", "body_name", "NutTool");
+    expect(nutTool?.params.height).toBeCloseTo(
+      form.accessories.nutLength + 2 * nutLead,
+      10,
+    );
+    const nutCoil = command("solid.coil", "sketch", "NutThreadProfile");
+    expect(nutCoil?.params.revolutions).toBeCloseTo(
+      form.accessories.nutLength / nutLead + 1,
+      10,
+    );
   });
 
   it("generates FreeCAD and SolidCraft macros with the same part list", () => {

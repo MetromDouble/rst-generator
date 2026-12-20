@@ -35,6 +35,8 @@ export const getSolidCraftBodyName = (descriptor: PartDescriptor): string => {
       return `Roller_${descriptor.instance}`;
     case "screwGear":
       return `ScrewGear_${cap(descriptor.axial ?? "")}`;
+    case "ringGear":
+      return `RingGear_${cap(descriptor.axial ?? "")}`;
     case "rollerGear":
       return `RollerGear_${descriptor.instance}_${cap(descriptor.axial ?? "")}`;
     case "carrier":
@@ -105,14 +107,10 @@ export const getSolidCraftScript = (
   accessories: AccessoryParameters,
   mesh: MeshSettings,
 ): string => {
-  const issues = getAccessoryIssues(design, accessories).filter(
-    (issue) => issue !== "synchronising gears are disabled (gearModule is zero)",
-  );
+  const issues = getAccessoryIssues(design, accessories);
   if (issues.length) throw new Error(issues.join("; "));
-  if (!design.gearModule) throw new Error("gear module must be enabled");
 
   const d = deriveAccessories(design, accessories);
-  if (!d.gearEnabled) throw new Error("gear geometry is unavailable");
 
   const descriptors = getPartDescriptors(design, accessories);
   const commands: SolidCraftCommand[] = [];
@@ -137,7 +135,12 @@ export const getSolidCraftScript = (
     const member = getMember(design, key);
     const lead = member.getLead();
     const length = accessories.threadLength;
-    const buildLength = length + lead;
+    // A coil sketch spans one whole lead.  Sweeping it over N turns covers
+    // (N + 1) leads, and the ends of that sweep are the most expensive to
+    // trim correctly.  One extra lead beyond each final end is required:
+    // with only `length + lead` the thread is still one turn short at both
+    // ends after the trim.  The extra material is removed by the trim below.
+    const buildLength = length + 2 * lead;
     const { dxf, lowerRadius } = threadDxf(design, key, mesh);
     const trimRadius = Math.max(20, member.getMeanRadius() + member.amplitude + 5);
     add("solid.cylinder", {
@@ -213,7 +216,8 @@ export const getSolidCraftScript = (
   const nutMember = design.nut;
   const nutLead = nutMember.getLead();
   const nutLength = accessories.nutLength;
-  const nutBuildLength = nutLength + nutLead;
+  // Same one-lead margin at each end as for the external threads above.
+  const nutBuildLength = nutLength + 2 * nutLead;
   const nutProfile = threadDxf(design, "nut", mesh);
   const nutTrimRadius = Math.max(
     20,
@@ -269,33 +273,62 @@ export const getSolidCraftScript = (
     operation: "cut",
   });
 
-  const module = design.gearModule;
-  const screwGearDxf = gearDxfWithBore(
-    d.gearTeethScrew,
-    module,
-    d.gearBoreScrewRadius,
-    accessories,
-    mesh,
-  );
-  const rollerGearDxf = gearDxfWithBore(
-    d.gearTeethRoller,
-    module,
-    d.gearBoreRollerRadius,
-    accessories,
-    mesh,
-  );
-  addSketch("ScrewGearProfile", "XY", screwGearDxf);
-  addSketch("RollerGearProfile", "XY", rollerGearDxf);
+  if (d.includeGears) {
+    const module = d.gearModuleActive;
+    if (!module) throw new Error("gear module is unavailable");
+    if (d.gearScheme === "screw") {
+      addSketch(
+        "ScrewGearProfile",
+        "XY",
+        gearDxfWithBore(
+          d.gearTeethScrew,
+          module,
+          d.gearBoreScrewRadius,
+          accessories,
+          mesh,
+        ),
+      );
+    } else {
+      addSketch(
+        "RingGearProfile",
+        "XY",
+        gearDxfWithBore(
+          d.gearTeethRing,
+          module,
+          d.gearBoreScrewRadius,
+          accessories,
+          mesh,
+        ),
+      );
+    }
+    addSketch(
+      "RollerGearProfile",
+      "XY",
+      gearDxfWithBore(
+        d.gearTeethRoller,
+        module,
+        d.gearBoreRollerRadius,
+        accessories,
+        mesh,
+      ),
+    );
+  }
 
   for (const descriptor of descriptors) {
-    if (descriptor.kind !== "screwGear" && descriptor.kind !== "rollerGear")
+    if (
+      descriptor.kind !== "screwGear" &&
+      descriptor.kind !== "ringGear" &&
+      descriptor.kind !== "rollerGear"
+    )
       continue;
     const bodyName = getSolidCraftBodyName(descriptor);
     add("solid.extrude", {
       sketch:
         descriptor.kind === "screwGear"
           ? "ScrewGearProfile"
-          : "RollerGearProfile",
+          : descriptor.kind === "ringGear"
+            ? "RingGearProfile"
+            : "RollerGearProfile",
       distance: accessories.gearFaceWidth,
       operation: "new",
       body_name: bodyName,
@@ -377,6 +410,7 @@ export const getSolidCraftScript = (
     ["roller", PART_COLORS.roller],
     ["nut", PART_COLORS.nut],
     ["screwGear", PART_COLORS.gear],
+    ["ringGear", PART_COLORS.ringGear],
     ["rollerGear", PART_COLORS.gear],
     ["carrier", PART_COLORS.carrier],
   ];

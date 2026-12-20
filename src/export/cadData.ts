@@ -59,10 +59,14 @@ export interface CadData {
   };
   centerDistance: number;
   rollerCount: number;
-  gearModule: number;
+  gearScheme: "screw" | "ring";
+  gearModule: number | null;
   gearTeethScrew: number;
+  gearTeethRing: number;
   gearTeethRoller: number;
   gearEnabled: boolean;
+  includeGears: boolean;
+  includeCarriers: boolean;
   accessories: AccessoryParameters;
   derived: {
     screwShaftRadius: number;
@@ -74,6 +78,7 @@ export interface CadData {
     gearBoreScrewRadius: number;
     gearBoreRollerRadius: number;
     gearTopBaseZ: number;
+    gearTopOuterZ: number;
     gearBottomBaseZ: number;
     carrierTopBaseZ: number;
     carrierBottomBaseZ: number;
@@ -81,8 +86,9 @@ export interface CadData {
   };
   parts: PartDescriptor[];
   gears: {
-    screw: CadGearData;
-    roller: CadGearData;
+    screw?: CadGearData;
+    ring?: CadGearData;
+    roller?: CadGearData;
   } | null;
   samples: CadSamples;
 }
@@ -117,35 +123,63 @@ export const getCadData = (
   accessories: AccessoryParameters,
   meshSettings: MeshSettings,
 ): CadData => {
-  const issues = getAccessoryIssues(design, accessories).filter(
-    (issue) => issue !== "synchronising gears are disabled (gearModule is zero)",
-  );
+  const issues = getAccessoryIssues(design, accessories);
   if (issues.length) throw new Error(issues.join("; "));
-  if (!design.gearModule) {
-    throw new Error("synchronising gears must be enabled for CAD export");
-  }
 
   const d = deriveAccessories(design, accessories);
-  if (!d.gearEnabled)
-    throw new Error("gear geometry is not available for the current module");
 
   const flankSamples = meshSettings.gearProfileSamples;
-  const screwProfile = buildGearProfile({
-    teeth: d.gearTeethScrew,
-    module: design.gearModule,
+  const gearCommon = {
     pressureAngleDeg: accessories.gearPressureAngle,
     backlash: accessories.gearBacklash,
     clearance: accessories.gearClearance,
     flankSamples,
-  });
-  const rollerProfile = buildGearProfile({
-    teeth: d.gearTeethRoller,
-    module: design.gearModule,
-    pressureAngleDeg: accessories.gearPressureAngle,
-    backlash: accessories.gearBacklash,
-    clearance: accessories.gearClearance,
-    flankSamples,
-  });
+  };
+  let gears: CadData["gears"] = null;
+  if (d.includeGears) {
+    const module = d.gearModuleActive;
+    if (!module) throw new Error("gear module is not available for CAD export");
+    gears = {};
+    if (d.gearScheme === "screw") {
+      gears.screw = {
+        teeth: d.gearTeethScrew,
+        module,
+        ...gearCommon,
+        faceWidth: accessories.gearFaceWidth,
+        boreRadius: d.gearBoreScrewRadius,
+        outer: buildGearProfile({
+          teeth: d.gearTeethScrew,
+          module,
+          ...gearCommon,
+        }).outer,
+      };
+    } else {
+      gears.ring = {
+        teeth: d.gearTeethRing,
+        module,
+        ...gearCommon,
+        faceWidth: accessories.gearFaceWidth,
+        boreRadius: d.gearBoreScrewRadius,
+        outer: buildGearProfile({
+          teeth: d.gearTeethRing,
+          module,
+          ...gearCommon,
+        }).outer,
+      };
+    }
+    gears.roller = {
+      teeth: d.gearTeethRoller,
+      module,
+      ...gearCommon,
+      faceWidth: accessories.gearFaceWidth,
+      boreRadius: d.gearBoreRollerRadius,
+      outer: buildGearProfile({
+        teeth: d.gearTeethRoller,
+        module,
+        ...gearCommon,
+      }).outer,
+    };
+  }
 
   const parts = getPartDescriptors(design, accessories);
   return {
@@ -157,10 +191,14 @@ export const getCadData = (
     },
     centerDistance: d.centerDistance,
     rollerCount: design.rollerCount,
-    gearModule: design.gearModule,
+    gearScheme: d.gearScheme,
+    gearModule: d.gearModuleActive,
     gearTeethScrew: d.gearTeethScrew,
+    gearTeethRing: d.gearTeethRing,
     gearTeethRoller: d.gearTeethRoller,
-    gearEnabled: d.gearEnabled,
+    gearEnabled: d.includeGears,
+    includeGears: d.includeGears,
+    includeCarriers: d.includeCarriers,
     accessories: { ...accessories },
     derived: {
       screwShaftRadius: d.screwShaftRadius,
@@ -172,34 +210,14 @@ export const getCadData = (
       gearBoreScrewRadius: d.gearBoreScrewRadius,
       gearBoreRollerRadius: d.gearBoreRollerRadius,
       gearTopBaseZ: d.gearTopBaseZ,
+      gearTopOuterZ: d.gearTopOuterZ,
       gearBottomBaseZ: d.gearBottomBaseZ,
       carrierTopBaseZ: d.carrierTopBaseZ,
       carrierBottomBaseZ: d.carrierBottomBaseZ,
       carrierThickness: d.carrierThickness,
     },
     parts,
-    gears: {
-      screw: {
-        teeth: d.gearTeethScrew,
-        module: design.gearModule,
-        pressureAngleDeg: accessories.gearPressureAngle,
-        backlash: accessories.gearBacklash,
-        clearance: accessories.gearClearance,
-        faceWidth: accessories.gearFaceWidth,
-        boreRadius: d.gearBoreScrewRadius,
-        outer: screwProfile.outer,
-      },
-      roller: {
-        teeth: d.gearTeethRoller,
-        module: design.gearModule,
-        pressureAngleDeg: accessories.gearPressureAngle,
-        backlash: accessories.gearBacklash,
-        clearance: accessories.gearClearance,
-        faceWidth: accessories.gearFaceWidth,
-        boreRadius: d.gearBoreRollerRadius,
-        outer: rollerProfile.outer,
-      },
-    },
+    gears,
     samples: {
       thetaSamples: Math.max(32, Math.min(256, meshSettings.thetaSamples)),
       axialSamplesPerPitch: Math.max(

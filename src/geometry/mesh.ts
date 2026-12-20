@@ -10,6 +10,7 @@ export type PartKind =
   | "roller"
   | "nut"
   | "screwGear"
+  | "ringGear"
   | "rollerGear"
   | "carrier";
 
