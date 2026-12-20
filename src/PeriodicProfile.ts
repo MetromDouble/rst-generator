@@ -11,6 +11,10 @@ export class PeriodicProfile {
     cosCoeffs: number[],
     sinCoeffs: number[],
   ) {
+    if (!Number.isFinite(pitch) || pitch <= 0)
+      throw new Error("profile pitch must be > 0");
+    if (cosCoeffs.length !== sinCoeffs.length)
+      throw new Error("cosine and sine coefficient counts must match");
     this.pitch = pitch;
     this.a0 = a0;
     this.cosCoeffs = cosCoeffs;
@@ -31,5 +35,14 @@ export class PeriodicProfile {
     }
 
     return value;
+  }
+
+  clone() {
+    return new PeriodicProfile(
+      this.pitch,
+      this.a0,
+      [...this.cosCoeffs],
+      [...this.sinCoeffs],
+    );
   }
 }

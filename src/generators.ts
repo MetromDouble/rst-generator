@@ -1,11 +1,14 @@
 import Fraction from "fraction.js";
-import { EnvelopeResult } from "./EnvelopeResult";
+import { EnvelopeResult, type EnvelopeMemberName } from "./EnvelopeResult";
 import { Member } from "./Member";
 import { PeriodicProfile } from "./PeriodicProfile";
 import { Design } from "./Design";
-
-import { PROFILE_BOUNDS_SAMPLES, TIME_SAMPLES } from "./constants";
-import { lcm, limitDenominator } from "./utiities";
+import {
+  PROFILE_BOUNDS_SAMPLES,
+  TIME_SAMPLES,
+  type Hand,
+} from "./constants";
+import { lcm, limitDenominator } from "./utilities";
 
 /* Fit a periodic Fourier series to uniformly sampled z/r values. */
 export const getFourierProfile = (
@@ -18,42 +21,45 @@ export const getFourierProfile = (
   if (n < 2 * harmonics + 1 || n !== rs.length) {
     throw new Error("not enough samples for the requested number of harmonics");
   }
+  if (!Number.isInteger(harmonics) || harmonics < 0) {
+    throw new Error("harmonics must be an integer >= 0");
+  }
 
   // Uniform samples over one period are required for the simple DFT below.
   const step = zs[1] - zs[0];
-  if (
-    new Array(n - 2)
-      .fill(true)
-      .some(
-        (_, i) =>
-          Math.abs(zs[i + 1] - zs[i] - step) > 1e-9 * Math.max(1.0, pitch),
-      )
-  ) {
-    throw new Error("envelope samples must be uniform over one pitch");
+  for (let i = 0; i < n - 1; i++) {
+    if (
+      Math.abs(zs[i + 1] - zs[i] - step) >
+      1e-9 * Math.max(1.0, pitch)
+    ) {
+      throw new Error("envelope samples must be uniform over one pitch");
+    }
   }
 
-  const a0 = rs.reduce((acc, item) => item + acc) / n;
-  const cosCoeffs = [];
-  const sinCoeffs = [];
-  const harmonicAmplitudes = [];
+  const a0 = rs.reduce((acc, item) => item + acc, 0) / n;
+  const cosCoeffs: number[] = [];
+  const sinCoeffs: number[] = [];
+  const harmonicAmplitudes: number[] = [];
 
   for (let k = 1; k < harmonics + 1; k++) {
     let re = 0;
-    let im = 0;
+    let sinPart = 0;
 
-    const minLength = Math.min(cosCoeffs.length, sinCoeffs.length);
-
-    for (let i = 0; i < minLength; i++) {
+    for (let i = 0; i < n; i++) {
       const z = zs[i];
       const r = rs[i];
       const x = (2 * Math.PI * z) / pitch;
       re += r * Math.cos(k * x);
-      im -= r * Math.sin(k * x);
+      // r(x) = a*cos(kx) + b*sin(kx)  =>  b = 2*mean(r*sin(kx)).
+      // The Python reference subtracts here, which fits the wrong phase for
+      // asymmetric profiles; the demo envelope is even, so the error stayed
+      // hidden in the reference numbers.
+      sinPart += r * Math.sin(k * x);
     }
     re /= n;
-    im /= n;
+    sinPart /= n;
     const a = 2 * re;
-    const b = 2 * im;
+    const b = 2 * sinPart;
     cosCoeffs.push(a);
     sinCoeffs.push(b);
     harmonicAmplitudes.push(Math.hypot(a, b));
@@ -62,10 +68,7 @@ export const getFourierProfile = (
   const profile = new PeriodicProfile(pitch, a0, cosCoeffs, sinCoeffs);
   const rFit = zs.map((z) => profile.getValue(z));
   const rms = Math.sqrt(
-    new Array(Math.min(rs.length, rFit.length))
-      .fill(true)
-      .map((_, i) => (rs[i] - rFit[i]) ** 2)
-      .reduce((acc, item) => item + acc),
+    rs.reduce((sum, r, i) => sum + (r - rFit[i]) ** 2, 0) / n,
   );
 
   return { profile, harmonicAmplitudes, rms };
@@ -74,8 +77,8 @@ export const getFourierProfile = (
 /* Safe radial bounds of a member's profile over one pitch. */
 export const getProfileBounds = (member: Member) => {
   const samples = PROFILE_BOUNDS_SAMPLES;
-  let min = Number.MAX_VALUE;
-  let max = Number.MIN_VALUE;
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
 
   for (let i = 0; i < samples; i++) {
     const value = member.getAxialRadius(
@@ -105,16 +108,16 @@ export const getRayRadius = (
   z: number,
   outer: boolean,
   rMax: number,
-) => {
+): number | undefined => {
   const iterations = 80;
   const s = -a * Math.sin(phi);
   const c = a * Math.cos(phi);
-  if (Math.abs(s) > rMax + 1e-12) return;
+  if (Math.abs(s) > rMax + 1e-12) return undefined;
 
   let root = Math.sqrt(Math.max(rMax ** 2 - s ** 2, 0));
   let R = outer ? c + root : c - root;
 
-  if (R < 0) return;
+  if (R < 0) return undefined;
 
   for (let i = 0; i < iterations; i++) {
     const dx = R - c;
@@ -123,12 +126,12 @@ export const getRayRadius = (
     const thetaB = alpha - psi;
     const surf = roller.getAxialRadiusAt(z - zc, thetaB);
 
-    if (surf ** 2 < s ** 2) return;
+    if (surf ** 2 < s ** 2) return undefined;
 
     root = Math.sqrt(Math.max(surf ** 2 - s ** 2, 0));
     const RNew = outer ? c + root : c - root;
 
-    if (RNew < 0) return;
+    if (RNew < 0) return undefined;
 
     if (Math.abs(RNew - R) < 1e-11) {
       R = RNew;
@@ -154,18 +157,26 @@ export const getSweepEnvelope = (
   outer: boolean,
   clearance: number,
   harmonics: number,
-) => {
+): EnvelopeResult => {
+  if (!Number.isInteger(zSamples) || zSamples < 1)
+    throw new Error("envelope z samples must be an integer >= 1");
+  if (!Number.isInteger(timeSamples) || timeSamples < 1)
+    throw new Error("envelope time samples must be an integer >= 1");
+  if (!Number.isInteger(harmonics) || harmonics < 1)
+    throw new Error("envelope harmonics must be an integer >= 1");
+
   const pitch = roller.pitch;
-  const zs = new Array(zSamples)
-    .fill(true)
-    .map((_, i) => -pitch / 2 + (pitch * i) / zSamples);
+  const zs = Array.from(
+    { length: zSamples },
+    (_, i) => -pitch / 2 + (pitch * i) / zSamples,
+  );
 
   const rMax = getProfileBounds(roller).max;
-  const raw = [];
+  const raw: number[] = [];
 
   for (const z of zs) {
-    let best = undefined;
-    new Array(timeSamples).fill(true).forEach((_, j) => {
+    let best: number | undefined;
+    for (let j = 0; j < timeSamples; j++) {
       const t = (timeEnd * j) / timeSamples;
       const R = getRayRadius(
         roller,
@@ -177,29 +188,26 @@ export const getSweepEnvelope = (
         outer,
         rMax,
       );
-      if (R === undefined) return;
+      if (R === undefined) continue;
       if (best === undefined) {
         best = R;
       } else if (outer) {
-        if (R > best) {
-          best = R;
-        }
-      } else {
-        if (R < best) {
-          best = R;
-        }
+        if (R > best) best = R;
+      } else if (R < best) {
+        best = R;
       }
-    });
+    }
 
-    if (best === undefined)
-      throw new Error("envelope samples must be uniform over one pitch");
+    if (best === undefined) {
+      throw new Error(
+        `envelope: the roller never reaches the ray at z=${z.toFixed(4)} mm`,
+      );
+    }
 
     // Manufacturing/assembly clearance: push the nut surface outward or
-    // pull the screw surface inward.
+    // pull the screw surface inward. Keep z order for the Fourier fit.
     raw.push(outer ? best + clearance : best - clearance);
   }
-
-  raw.sort((a, b) => a - b);
 
   const { profile, harmonicAmplitudes, rms } = getFourierProfile(
     pitch,
@@ -208,17 +216,21 @@ export const getSweepEnvelope = (
     harmonics,
   );
 
+  const member: EnvelopeMemberName = outer ? "nut" : "screw";
+  const minRadius = Math.min(...raw);
+  const maxRadius = Math.max(...raw);
+
   return new EnvelopeResult({
-    member: outer ? "nut" : "screw",
+    member,
     z: zs,
     rRaw: raw,
     rFit: zs.map((z) => profile.getValue(z)),
     profile,
     harmonicAmplitudes,
     rms,
-    minRadius: raw[0],
-    maxRadius: raw[raw.length - 1],
-    meanRadius: raw.reduce((acc, item) => item + acc) / raw.length,
+    minRadius,
+    maxRadius,
+    meanRadius: raw.reduce((acc, item) => acc + item, 0) / raw.length,
   });
 };
 
@@ -238,6 +250,9 @@ export const getCommonPeriod = (
   pitch: number,
   maxDenominator = 10000,
 ) => {
+  if (Math.abs(axialSpeed) < 1e-15) {
+    throw new Error("axial speed must be non-zero for the common period");
+  }
   const t0 = pitch / Math.abs(axialSpeed);
   const a = limitDenominator(
     new Fraction((omegaOrbit * t0) / (2 * Math.PI)),
@@ -279,8 +294,8 @@ export const applyEnvelopes = (
   const dP = roller.d;
   const dG = nut.d;
 
-  // Screw/roller: pure rolling, no relative axial motion.  Choose
-  // omegaCarrier = 1.  The carrier angle is -omegaC * t in getRayRadius
+  // Screw/roller: pure rolling, no relative axial motion. Choose
+  // omegaCarrier = 1. The carrier angle is -omegaC * t in getRayRadius
   // (s = -a * sin(phi)), so a pure-rolling roller spins with the opposite
   // sign: omegaRoller = -(1 + dV/dP).
   const aS = (dV + dP) / 2;
@@ -332,7 +347,7 @@ export const applyEnvelopes = (
   const aN = (dG - dP) / 2;
 
   // The swept configuration repeats only when the orbit, spin and axial
-  // phases all return.  One axial pitch is not enough: for the demo
+  // phases all return. One axial pitch is not enough: for the demo
   // parameters the orbit advances by only pi in that time.
   const TNut = getCommonPeriod(omegaO, omegaS, V, P);
   const nutEnv = getSweepEnvelope(
@@ -362,6 +377,31 @@ export const applyEnvelopes = (
 
   return design;
 };
+
+export interface BuildInvertedDesignOptions {
+  rollerD: number;
+  rollerStarts: number;
+  rollerPitch: number;
+  rollerAmplitude: number;
+  rollerHand?: Hand;
+  screwAmplitude?: number;
+  rollerRadialOffset?: number;
+  screwD?: number;
+  screwStarts?: number;
+  screwHand?: Hand;
+  nutStarts?: number;
+  nutD?: number;
+  nutHand?: Hand;
+  clearance?: number;
+  rollerCount?: number;
+  gearModule?: number | null;
+  screwProfileClearance?: number;
+  normalPhase?: number;
+  useEnvelopes?: boolean;
+  envelopeZSamples?: number;
+  envelopeTimeSamples?: number;
+  envelopeHarmonics?: number;
+}
 
 /*
 Build a consistent inverted roller-screw design.
@@ -394,42 +434,11 @@ export const buildInvertedDesign = ({
   envelopeZSamples = PROFILE_BOUNDS_SAMPLES,
   envelopeTimeSamples = TIME_SAMPLES,
   envelopeHarmonics = 8,
-}: {
-  rollerD: number;
-  rollerStarts: number;
-  rollerPitch: number;
-  rollerAmplitude: number;
-  rollerHand: "right" | "left";
-  screwAmplitude?: number;
-  rollerRadialOffset: number;
-  screwD?: number;
-  screwStarts?: number;
-  screwHand: "right" | "left";
-  nutStarts: number;
-  nutD?: number;
-  nutHand?: "right" | "left";
-  clearance: number;
-  rollerCount: number;
-  gearModule?: number;
-  screwProfileClearance: number;
-  normalPhase: number;
-  useEnvelopes: boolean;
-  envelopeZSamples: number;
-  envelopeTimeSamples: number;
-  envelopeHarmonics: number;
-}) => {
-  if (screwD === undefined) {
-    screwD = 2 * rollerD;
-  }
-  if (nutD === undefined) {
-    nutD = screwD + 2 * rollerD;
-  }
-  if (nutHand === undefined) {
-    nutHand = rollerHand;
-  }
-  if (screwAmplitude === undefined) {
-    screwAmplitude = rollerAmplitude;
-  }
+}: BuildInvertedDesignOptions): Design => {
+  const resolvedScrewD = screwD ?? 2 * rollerD;
+  const resolvedNutD = nutD ?? resolvedScrewD + 2 * rollerD;
+  const resolvedNutHand = nutHand ?? rollerHand;
+  const resolvedScrewAmplitude = screwAmplitude ?? rollerAmplitude;
 
   const roller = new Member("roller", rollerD, rollerStarts, rollerPitch, {
     hand: rollerHand,
@@ -439,24 +448,22 @@ export const buildInvertedDesign = ({
   });
 
   // Screw: same helix angle as the roller, same axial pitch.
-  if (screwStarts === undefined) {
-    const desired = (rollerStarts * screwD) / rollerD;
-    screwStarts = Math.round(desired);
-    if (Math.abs(desired - screwStarts) > 1e-9) {
-      // Keep the rounded integer but record the mismatch in the check
-      // (the helix angles will then differ).  The caller can adjust the
-      // diameter or the roller starts.
-    }
+  let resolvedScrewStarts = screwStarts;
+  let autoRoundedScrewStarts = false;
+  if (resolvedScrewStarts === undefined) {
+    const desired = (rollerStarts * resolvedScrewD) / rollerD;
+    resolvedScrewStarts = Math.round(desired);
+    autoRoundedScrewStarts = Math.abs(desired - resolvedScrewStarts) > 1e-9;
   }
 
-  const screw = new Member("screw", screwD, screwStarts, rollerPitch, {
+  const screw = new Member("screw", resolvedScrewD, resolvedScrewStarts, rollerPitch, {
     hand: screwHand,
-    amplitude: screwAmplitude,
+    amplitude: resolvedScrewAmplitude,
     phase: normalPhase,
   });
 
-  const nut = new Member("nut", nutD, nutStarts, rollerPitch, {
-    hand: nutHand,
+  const nut = new Member("nut", resolvedNutD, nutStarts, rollerPitch, {
+    hand: resolvedNutHand,
     amplitude: rollerAmplitude,
     phase: normalPhase,
     clearance,
@@ -467,6 +474,13 @@ export const buildInvertedDesign = ({
     gearModule,
     screwProfileClearance,
   });
+
+  if (autoRoundedScrewStarts) {
+    design.warnings.push(
+      "screw starts were rounded from the ideal helix-angle ratio; " +
+        "adjust screw diameter or roller starts if the helix-angle check fails",
+    );
+  }
 
   if (useEnvelopes) {
     applyEnvelopes(

@@ -1,6 +1,12 @@
-import { HAND_SIGN } from "./constants";
+import type { EnvelopeResult } from "./EnvelopeResult";
 import { Member } from "./Member";
-import { toDeg } from "./utiities";
+import { toDeg } from "./utilities";
+
+export interface DesignOptions {
+  rollerCount?: number;
+  gearModule?: number | null;
+  screwProfileClearance?: number;
+}
 
 /* An inverted roller-screw geometry plus consistency checks. */
 export class Design {
@@ -8,28 +14,53 @@ export class Design {
   screw: Member;
   nut: Member;
   rollerCount = 3;
-  gearModule: number | undefined = 1;
+  gearModule: number | null = 1;
   screwProfileClearance = 0;
   warnings: string[] = [];
-  envelopes: Record<string, any> = {};
+  envelopes: Partial<Record<"screw" | "nut", EnvelopeResult>> = {};
 
   constructor(
     roller: Member,
     screw: Member,
     nut: Member,
-    optional?: Record<string, any>,
+    optional: DesignOptions = {},
   ) {
-    if (!this.roller) throw new Error("no roller member");
-    if (!this.screw) throw new Error("no screw member");
-    if (!this.nut) throw new Error("no nut member");
+    if (!roller) throw new Error("no roller member");
+    if (!screw) throw new Error("no screw member");
+    if (!nut) throw new Error("no nut member");
     this.roller = roller;
     this.screw = screw;
     this.nut = nut;
-    if (optional) {
-      if (optional.rollerCount) this.rollerCount = optional.rollerCount;
-      if (optional.gearModule) this.gearModule = optional.gearModule;
-      if (optional.screwProfileClearance !== undefined)
-        this.screwProfileClearance = optional.screwProfileClearance;
+
+    if (optional.rollerCount !== undefined) {
+      if (
+        !Number.isInteger(optional.rollerCount) ||
+        optional.rollerCount < 1
+      ) {
+        throw new Error("rollerCount must be an integer >= 1");
+      }
+      this.rollerCount = optional.rollerCount;
+    }
+    if (optional.gearModule !== undefined) {
+      if (optional.gearModule === null || optional.gearModule === 0) {
+        this.gearModule = null;
+      } else if (
+        !Number.isFinite(optional.gearModule) ||
+        optional.gearModule < 0
+      ) {
+        throw new Error("gearModule must be >= 0 or null");
+      } else {
+        this.gearModule = optional.gearModule;
+      }
+    }
+    if (optional.screwProfileClearance !== undefined) {
+      if (
+        !Number.isFinite(optional.screwProfileClearance) ||
+        optional.screwProfileClearance < 0
+      ) {
+        throw new Error("screwProfileClearance must be >= 0");
+      }
+      this.screwProfileClearance = optional.screwProfileClearance;
     }
   }
 
@@ -100,14 +131,14 @@ export class Design {
 
     // External/external screw-roller pair: their radial projections must
     // overlap (the crest of one enters the root of the other), but their
-    // root circles must not overlap.  These are necessary, not sufficient,
+    // root circles must not overlap. These are necessary, not sufficient,
     // 2D conditions; the actual 3D contact is checked in CAD.
     const screwOuter = screwMeanRadius + this.screw.amplitude;
     const screwInner = screwMeanRadius - this.screw.amplitude;
     const rollerOuterRadius = rollerMeanRadius + this.roller.amplitude;
     const rollerInnerRadius = rollerMeanRadius - this.roller.amplitude;
 
-    const problems = [];
+    const problems: string[] = [];
 
     const rollerHelixAngle = this.roller.getHelixAngle();
     const screwHelixAngle = this.screw.getHelixAngle();
@@ -116,27 +147,25 @@ export class Design {
     // Equal helix angle is the no-axial-slip condition at that pair.
     if (Math.abs(rollerHelixAngle - screwHelixAngle) > tol) {
       problems.push(
-        [
-          `roller/screw helix angles differ: `,
-          `${toDeg(rollerHelixAngle)} deg vs `,
-          `${toDeg(screwHelixAngle)} deg `,
-          `(inverted type needs equal helix angles, opposite hands)`,
-        ].join(""),
+        "roller/screw helix angles differ: " +
+          `${toDeg(rollerHelixAngle).toFixed(4)} deg vs ` +
+          `${toDeg(screwHelixAngle).toFixed(4)} deg ` +
+          "(inverted type needs equal helix angles, opposite hands)",
       );
     }
 
-    if (HAND_SIGN[this.roller.hand] === HAND_SIGN[this.screw.hand]) {
+    if (this.roller.handSign === this.screw.handSign) {
       problems.push(
         "roller and screw must have opposite hands (external/external)",
       );
     }
 
-    if (HAND_SIGN[this.nut.hand] !== HAND_SIGN[this.roller.hand]) {
+    if (this.nut.handSign !== this.roller.handSign) {
       problems.push("nut and roller should have the same hand (internal mesh)");
     }
 
     // The inverted PRSM kinematics (and the envelope generation) use the
-    // same axial pitch on all three members.  Leads and helix angles then
+    // same axial pitch on all three members. Leads and helix angles then
     // differ because the numbers of starts and diameters differ.
     if (Math.abs(this.roller.pitch - this.screw.pitch) > 1e-9) {
       problems.push(
@@ -146,69 +175,57 @@ export class Design {
 
     if (Math.abs(this.roller.pitch - this.nut.pitch) > 1e-9) {
       problems.push(
-        [
-          "roller and nut must have the same axial pitch for this kinematics; ",
+        "roller and nut must have the same axial pitch for this kinematics; " +
           "use the envelope, not a normal-pitch correction, to obtain the nut profile",
-        ].join(""),
       );
     }
 
     // Diametral layout.
     if (Math.abs(this.nut.d - expectedNutD) > 1e-6) {
       problems.push(
-        [
-          `nut pitch diameter should be screw + 2*roller = `,
-          `${expectedNutD} mm, got ${this.nut.d} mm`,
-        ].join(""),
+        "nut pitch diameter should be screw + 2*roller = " +
+          `${expectedNutD.toFixed(3)} mm, got ${this.nut.d.toFixed(3)} mm`,
       );
     }
 
     if (Math.abs(centerDistance - nutCenterDistance) > 1e-6) {
-      problems.push([
-        `screw-roller and nut-roller center distances differ: `,
-        `${centerDistance} vs ${nutCenterDistance} mm`,
-      ]);
+      problems.push(
+        "screw-roller and nut-roller center distances differ: " +
+          `${centerDistance.toFixed(3)} vs ${nutCenterDistance.toFixed(3)} mm`,
+      );
     }
 
     // The analytic bounds are compared with the sampled/fitted envelope;
     // allow a small numerical tolerance for the finite time sweep.
     if (rollerOuter > nutGroove + 1e-3) {
       problems.push(
-        [
-          `roller crest exceeds the nut groove: `,
-          `roller reach ${rollerOuter} mm, nut groove ${nutGroove} mm`,
-        ].join(),
+        "roller crest exceeds the nut groove: " +
+          `roller reach ${rollerOuter.toFixed(3)} mm, nut groove ${nutGroove.toFixed(3)} mm`,
       );
     }
 
     if (screwOuter + rollerOuterRadius <= centerDistance + 1e-6) {
       problems.push(
-        [
-          `screw and roller crests do not reach each other: `,
-          `${screwOuter + rollerOuterRadius} <= ${centerDistance} mm`,
-        ].join(""),
+        "screw and roller crests do not reach each other: " +
+          `${(screwOuter + rollerOuterRadius).toFixed(3)} <= ${centerDistance.toFixed(3)} mm`,
       );
     }
     if (screwInner + rollerInnerRadius >= centerDistance - 1e-6) {
       problems.push(
-        [
-          `screw and roller root circles overlap: `,
-          `${screwInner + rollerInnerRadius} >= ${centerDistance} mm`,
-        ].join(""),
+        "screw and roller root circles overlap: " +
+          `${(screwInner + rollerInnerRadius).toFixed(3)} >= ${centerDistance.toFixed(3)} mm`,
       );
     }
 
     // Number of thread starts / roller locations.
     // For a planetary roller screw the difference of the signed starts on
     // the nut and screw bounds the number of identical roller positions.
-    if (this.screw.starts != this.nut.starts) {
+    if (this.screw.starts !== this.nut.starts) {
       const available = Math.abs(this.screw.starts - this.nut.starts);
       if (this.rollerCount > available) {
         problems.push(
-          [
-            `${this.rollerCount} rollers requested, but the start `,
+          `${this.rollerCount} rollers requested, but the start ` +
             `difference allows only ${available} equivalent positions`,
-          ].join(""),
         );
       }
     }
@@ -218,33 +235,27 @@ export class Design {
     if (this.gearModule) {
       const zs = this.getGearTeethScrew();
       const zr = this.getGearTeethRoller();
-      if (zs && zr) {
+      if (zs !== undefined && zr !== undefined) {
         if (
           Math.abs(zs - Math.round(zs)) > 1e-6 ||
           Math.abs(zr - Math.round(zr)) > 1e-6
         ) {
           problems.push(
-            [
-              `gear teeth counts are not integers for module `,
-              `${this.gearModule}: Zs=${zs}, Zr=${zr}`,
-            ].join(""),
+            "gear teeth counts are not integers for module " +
+              `${this.gearModule}: Zs=${zs.toFixed(4)}, Zr=${zr.toFixed(4)}`,
           );
-        } else {
-          if (this.rollerCount > 0) {
-            if (
-              Math.abs(
-                (zs + zr) / this.rollerCount -
-                  Math.round((zs + zr) / this.rollerCount),
-              ) > 1e-6
-            ) {
-              problems.push(
-                [
-                  `equally spaced rollers do not satisfy the gear `,
-                  `assembly condition (Zs+Zr)/N = `,
-                  `(${zs}+${zr})/${this.rollerCount} is not an integer`,
-                ].join(""),
-              );
-            }
+        } else if (this.rollerCount > 0) {
+          if (
+            Math.abs(
+              (zs + zr) / this.rollerCount -
+                Math.round((zs + zr) / this.rollerCount),
+            ) > 1e-6
+          ) {
+            problems.push(
+              "equally spaced rollers do not satisfy the gear " +
+                "assembly condition (Zs+Zr)/N = " +
+                `(${zs.toFixed(0)}+${zr.toFixed(0)})/${this.rollerCount} is not an integer`,
+            );
           }
         }
       }
@@ -255,6 +266,10 @@ export class Design {
 
   summary() {
     const problems = this.check();
+    const envelopes: Record<string, ReturnType<EnvelopeResult["summary"]>> = {};
+    for (const [key, envelope] of Object.entries(this.envelopes)) {
+      if (envelope) envelopes[key] = envelope.summary();
+    }
 
     return {
       type: "inverted planetary roller screw",
@@ -267,16 +282,14 @@ export class Design {
       },
       gearModule: this.gearModule,
       gearTeeth: {
-        screw: this.getGearTeethScrew(),
-        roller: this.getGearTeethRoller(),
+        screw: this.getGearTeethScrew() ?? null,
+        roller: this.getGearTeethRoller() ?? null,
       },
       outputFeedMmPerRev: this.getOutputFeed(),
       kinematics: this.getKinematics(),
-      envelopes: Object.entries(this.envelopes).reduce((acc, [k, v]: [string, any]) => {
-        acc[k] = v.summary();
-        return acc;
-      }, {}),
+      envelopes,
       problems,
+      warnings: [...this.warnings],
     };
   }
 }

@@ -1,11 +1,22 @@
-import { PeriodicProfile } from "./PeriodicProfile";
+import type { PeriodicProfile } from "./PeriodicProfile";
 import {
   HAND_SIGN,
   AXIAL_PROFILE_SAMPLES,
   TRANSVERSE_SAMPLES,
   AXIAL_CLOSED_PROFILE_SAMPLES,
+  normalizeHand,
+  type Hand,
 } from "./constants";
-import { toDeg } from "./utiities";
+import { toDeg } from "./utilities";
+
+export interface MemberOptions {
+  hand?: string;
+  amplitude?: number;
+  phase?: number;
+  clearance?: number;
+  radialOffset?: number;
+  customProfile?: PeriodicProfile;
+}
 
 /* One helical threaded member. */
 export class Member {
@@ -16,7 +27,7 @@ export class Member {
   /* axial pitch (distance between adjacent turns), mm */
   pitch: number;
   /* "right"|"left" handedness */
-  hand: "right" | "left" = "right";
+  hand: Hand = "right";
   /* radial amplitude of the sinusoidal profile, mm */
   amplitude = 0.4;
   /* profile phase at theta=0, z=0, radians */
@@ -32,41 +43,48 @@ export class Member {
     d: number,
     starts: number,
     pitch: number,
-    optional?: Record<string, any>,
+    optional: MemberOptions = {},
   ) {
     if (!name) throw new Error("no name defined for member");
-    if (d <= 0) throw new Error("pitch diameter must be > 0");
-    if (starts < 1) throw new Error("starts must be >= 1");
-    if (pitch <= 0) throw new Error("pitch must be > 0");
+    if (!Number.isFinite(d) || d <= 0)
+      throw new Error(`${name}: pitch diameter must be > 0`);
+    if (!Number.isInteger(starts) || starts < 1)
+      throw new Error(`${name}: starts must be an integer >= 1`);
+    if (!Number.isFinite(pitch) || pitch <= 0)
+      throw new Error(`${name}: pitch must be > 0`);
     this.name = name;
     this.d = d;
     this.starts = starts;
     this.pitch = pitch;
 
-    if (optional) {
-      if (optional.hand) {
-        const hand = optional.hand.toLowerCase();
-        if (!HAND_SIGN[hand]) throw new Error("hand must be 'right' or 'left'");
-        this.hand = hand;
-      }
-      if (optional.amplitude) {
-        if (optional.amplitude <= 0) throw new Error("amplitude must be >= 0");
-        this.amplitude = optional.amplitude;
-      }
-      if (optional.phase) {
-        this.phase = optional.phase;
-      }
-      if (optional.clearance) {
-        if (optional.clearance <= 0) throw new Error("clearance must be >= 0");
-        this.clearance = optional.clearance;
-      }
-      if (optional.radialOffset) {
-        this.radialOffset = optional.radialOffset;
-      }
-      if (optional.customProfile) {
-        this.customProfile = optional.customProfile;
-      }
+    if (optional.hand !== undefined) this.hand = normalizeHand(optional.hand, name);
+    if (optional.amplitude !== undefined) {
+      if (!Number.isFinite(optional.amplitude) || optional.amplitude < 0)
+        throw new Error(`${name}: amplitude must be >= 0`);
+      this.amplitude = optional.amplitude;
     }
+    if (optional.phase !== undefined) {
+      if (!Number.isFinite(optional.phase))
+        throw new Error(`${name}: phase must be finite`);
+      this.phase = optional.phase;
+    }
+    if (optional.clearance !== undefined) {
+      if (!Number.isFinite(optional.clearance) || optional.clearance < 0)
+        throw new Error(`${name}: clearance must be >= 0`);
+      this.clearance = optional.clearance;
+    }
+    if (optional.radialOffset !== undefined) {
+      if (!Number.isFinite(optional.radialOffset))
+        throw new Error(`${name}: radial offset must be finite`);
+      this.radialOffset = optional.radialOffset;
+    }
+    if (optional.customProfile !== undefined) {
+      this.customProfile = optional.customProfile;
+    }
+  }
+
+  get handSign() {
+    return HAND_SIGN[this.hand];
   }
 
   getLead() {
@@ -107,14 +125,15 @@ export class Member {
   /* Radius of the helical surface at axial coordinate z and angle theta. */
   getAxialRadiusAt(z: number, theta: number) {
     const u =
-      z - (HAND_SIGN[this.hand] * this.getLead() * theta) / (2.0 * Math.PI);
+      z - (this.handSign * this.getLead() * theta) / (2.0 * Math.PI);
     return this.getProfileValue(u);
   }
 
   /* Open axial profile as (z, r) points. */
   getAxialProfile(z0: number, z1: number, samples = AXIAL_PROFILE_SAMPLES) {
-    if (samples < 2) throw new Error("samples must be >= 2");
-    const pts = [];
+    if (!Number.isInteger(samples) || samples < 2)
+      throw new Error("samples must be an integer >= 2");
+    const pts: [number, number][] = [];
 
     for (let i = 0; i < samples + 1; i++) {
       const z = z0 + ((z1 - z0) * i) / samples;
@@ -126,8 +145,9 @@ export class Member {
 
   /* Closed transverse section at z as (x, y) points. */
   getTransverseProfile(z = 0, samples = TRANSVERSE_SAMPLES) {
-    if (samples < 16) throw new Error("samples must be >= 16");
-    const pts = [];
+    if (!Number.isInteger(samples) || samples < 16)
+      throw new Error("samples must be an integer >= 16");
+    const pts: [number, number][] = [];
 
     for (let i = 0; i < samples; i++) {
       const th = (2.0 * Math.PI * i) / samples;
@@ -157,13 +177,18 @@ export class Member {
     samples = AXIAL_CLOSED_PROFILE_SAMPLES,
     periods = 1,
   ) {
-    if (periods < 1) throw new Error("periods must be >= 1");
+    if (!Number.isInteger(periods) || periods < 1)
+      throw new Error("periods must be an integer >= 1");
+    if (!Number.isInteger(samples) || samples < 1)
+      throw new Error("samples must be an integer >= 1");
+    if (!Number.isFinite(lowerMargin))
+      throw new Error("lower margin must be finite");
     const z0 = zCenter - (periods * this.pitch) / 2.0;
     const z1 = zCenter + (periods * this.pitch) / 2.0;
     const rMin = this.getMeanRadius() - this.amplitude;
     const rLow = rMin - Math.max(lowerMargin, 0.0);
 
-    const top = [];
+    const top: [number, number][] = [];
 
     for (let i = 0; i < samples + 1; i++) {
       const z = z0 + ((z1 - z0) * i) / samples;
