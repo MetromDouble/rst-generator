@@ -1,5 +1,7 @@
 # RST Generator
 
+[Ссылка на генератор](https://metromdouble.github.io/rst-generator/)
+
 Веб-генератор инвертированной планетарной ролико-винтовой передачи
 (inverted planetary roller screw):
 
